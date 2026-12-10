@@ -67,9 +67,10 @@ export function unmarkScript(marker) {
  *
  * The extension works in a window of its own, so selecting the tab is not
  * enough when the user is looking at another Chrome window (the JARVIS page).
- * That window is raised too, but only when Chrome is already the app in front:
- * over anything else, a game say, nothing is raised and no focus is taken. No
- * keys are pressed and the mouse is never touched.
+ * That window is raised too. All of it happens only when Chrome is already the
+ * app in front: over anything else, a game say, nothing is touched at all,
+ * since even selecting a tab activates Chrome's window. No keys are pressed and
+ * the mouse is never touched.
  *
  * The walk skips Document elements, which are the web pages themselves. Asking
  * for every descendant of a Chrome window would switch on accessibility for
@@ -98,27 +99,30 @@ Add-Type -Namespace JarvisFocus -Name Win -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int n);
 [DllImport("user32.dll")] public static extern bool IsIconic(System.IntPtr h);
 '@
-$W = [JarvisFocus.Win]
+$Win = [JarvisFocus.Win]
 # Raise Chrome's window, but only if Chrome is already the app in front: the
 # user is looking at Chrome (the JARVIS page, usually) and JARVIS is working in
 # another of its windows. Over any other app (a game) nothing is raised.
 # Joining the foreground thread's input lets the raise through without a
 # keypress or click.
+# Read once, before anything is touched: selecting a tab activates Chrome's
+# window by itself, so a later reading would always say Chrome is in front.
+$fg = $Win::GetForegroundWindow()
+$fgPid = [uint32]0
+$fgThread = $Win::GetWindowThreadProcessId($fg, [ref]$fgPid)
+function Chrome-InFront($w) { return $fgPid -eq [uint32]$w.Current.ProcessId }
 function Raise-IfChromeInFront($w) {
-  $fg = $W::GetForegroundWindow()
-  $fgPid = [uint32]0
-  $fgThread = $W::GetWindowThreadProcessId($fg, [ref]$fgPid)
-  if ($fgPid -ne [uint32]$w.Current.ProcessId) { return $false }
+  if (-not (Chrome-InFront $w)) { return $false }
   $h = [System.IntPtr]$w.Current.NativeWindowHandle
   if ($h -eq $fg) { return $true }
-  if ($W::IsIconic($h)) { [void]$W::ShowWindow($h, 9) }
-  $me = $W::GetCurrentThreadId()
-  [void]$W::AttachThreadInput($me, $fgThread, $true)
+  if ($Win::IsIconic($h)) { [void]$Win::ShowWindow($h, 9) }
+  $me = $Win::GetCurrentThreadId()
+  [void]$Win::AttachThreadInput($me, $fgThread, $true)
   try {
-    [void]$W::BringWindowToTop($h)
-    [void]$W::SetForegroundWindow($h)
+    [void]$Win::BringWindowToTop($h)
+    [void]$Win::SetForegroundWindow($h)
   } finally {
-    [void]$W::AttachThreadInput($me, $fgThread, $false)
+    [void]$Win::AttachThreadInput($me, $fgThread, $false)
   }
   return $true
 }
@@ -174,6 +178,9 @@ $wins = $A::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children,
 foreach ($w in $wins) {
   $found = Find-Tab $w
   if ($found -eq $null) { continue }
+  # Not looking at Chrome (a game, say): touch nothing, because even selecting
+  # a tab would pull Chrome to the front.
+  if (-not (Chrome-InFront $w)) { 'background'; exit 0 }
   if ($found.header -ne $null) {
     if (-not (Expand-Group $found.header)) { [void](Raise-IfChromeInFront $w); 'collapsed'; exit 0 }
     Start-Sleep -Milliseconds 300
