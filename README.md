@@ -306,6 +306,31 @@ inside the same folders; the shell can reach anything your user account can.
 
 ---
 
+## Use it from your phone
+
+The PC stays the brain; your phone just opens the interface. It goes through
+[Tailscale](https://tailscale.com), a free private network between your own
+devices, so JARVIS is never put on the public internet.
+
+1. Install Tailscale on the PC and on the phone, and sign in to the same
+   account on both.
+2. Start JARVIS with `--phone`:
+
+   ```sh
+   npm start -- --writes --phone
+   ```
+
+   The first time, Tailscale may print a link to turn on HTTPS for your
+   account. Open it, click enable, and run the command again.
+3. It prints an address like `https://my-pc.tailnet-name.ts.net`. Open that in
+   Safari on the phone (with Tailscale switched on), tap **INITIALISE**, allow
+   the microphone, then tap **TALK** and speak.
+
+Only devices signed in to your Tailscale account can open that address.
+`tailscale serve reset` on the PC stops sharing it. On the phone the page
+reaches the bridge through the face's own `/bridge` proxy, and the bridge
+still checks every request's Host and Origin.
+
 ## Troubleshooting
 
 **I can't hear him, or he can't hear me.** Press **D** for the diagnostics panel

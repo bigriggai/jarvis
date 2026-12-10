@@ -846,6 +846,40 @@ kbd {
   text-shadow: 0 0 44px rgba(79, 214, 255, 1);
 }
 
+/* ------------------------------------------------------------------- talk */
+
+/* Phones only: a touch screen has no space bar. Hidden wherever a mouse is. */
+.talk {
+  display: none;
+}
+
+@media (pointer: coarse) {
+  .talk {
+    display: block;
+    position: fixed;
+    left: 50%;
+    bottom: calc(24px + env(safe-area-inset-bottom));
+    transform: translateX(-50%);
+    z-index: 8;
+    min-width: 160px;
+    padding: 18px 28px;
+    border: 1px solid rgba(79, 214, 255, 0.6);
+    border-radius: 999px;
+    background: rgba(1, 10, 18, 0.75);
+    color: #4fd6ff;
+    font-family: inherit;
+    font-size: 14px;
+    letter-spacing: 0.4em;
+    text-indent: 0.4em;
+    text-shadow: 0 0 20px rgba(79, 214, 255, 0.7);
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
+  }
+  .talk:active {
+    background: rgba(79, 214, 255, 0.2);
+  }
+}
+
 /* ------------------------------------------------------------------- boot */
 
 .boot {
