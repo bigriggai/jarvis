@@ -27,6 +27,7 @@ import { readFile, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve as resolvePath } from 'node:path'
 import { openRemote, proxyError, vetTarget, PROXY_UA } from './net.mjs'
 import { probeUrl, renderPage } from './page.mjs'
+import { MAX_SITE_BYTES, SITE_PREFIX, SITE_TYPES, siteExt, siteHeaders, sitePath } from './site.mjs'
 import {
   builtinTools,
   checkToolUse,
@@ -722,7 +723,11 @@ const handleRequest = async (req, res) => {
     return res.end('forbidden')
   }
   const origin = req.headers.origin
-  if (origin && !originAllowed(origin)) {
+  // A site on a blade runs in an opaque origin, so its module scripts and
+  // fonts arrive with Origin "null". Let those reach /site/ only: it serves
+  // static files and grants that origin nothing (no CORS header).
+  const siteAsset = origin === 'null' && req.method === 'GET' && req.url?.startsWith(SITE_PREFIX)
+  if (origin && !siteAsset && !originAllowed(origin)) {
     console.warn(`[jarvis] refused http request from origin ${origin}`)
     res.writeHead(403, { vary: 'origin' })
     return res.end('forbidden')
@@ -786,6 +791,42 @@ const handleRequest = async (req, res) => {
       return res.end(body)
     } catch {
       res.writeHead(404, cors)
+      return res.end('not found')
+    }
+  }
+
+  // Websites JARVIS built, for the article blade. See site.mjs.
+  if (req.method === 'GET' && req.url?.startsWith(SITE_PREFIX)) {
+    const asked = sitePath(req.url)
+    let real = null
+    try {
+      if (asked) real = await realpath(asked)
+    } catch {
+      real = null
+    }
+    if (real) {
+      try {
+        if ((await stat(real)).isDirectory()) real = await realpath(join(real, 'index.html'))
+      } catch {
+        real = null
+      }
+    }
+    const ext = real ? siteExt(real) : ''
+    if (!real || !Object.hasOwn(SITE_TYPES, ext) || !withinRoots(real)) {
+      res.writeHead(404, { 'content-type': 'text/plain' })
+      return res.end('not found')
+    }
+    try {
+      const info = await stat(real)
+      if (!info.isFile() || info.size > MAX_SITE_BYTES) {
+        res.writeHead(413)
+        return res.end('too large')
+      }
+      const body = await readFile(real)
+      res.writeHead(200, siteHeaders(ext))
+      return res.end(body)
+    } catch {
+      res.writeHead(404)
       return res.end('not found')
     }
   }

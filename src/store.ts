@@ -48,6 +48,8 @@ export type Blade = {
   html?: string
   /** article only: the words restyled, or the real page. */
   mode?: 'reader' | 'live'
+  /** article only: a site JARVIS built, as a bridge /site/ path. */
+  site?: string
   size: 'compact' | 'tall' | 'wide' | 'full'
   hold: 'turn' | 'sticky'
 }
