@@ -68,9 +68,37 @@ test('the Windows match is a plain substring, not a wildcard', () => {
   assert.doesNotMatch(script, /-like/)
 })
 
-test('the Windows step never raises a window, moves the mouse or presses keys', () => {
+test('the Windows step never moves the mouse or presses keys', () => {
+  assert.doesNotMatch(windowsScript('m'), /keybd_event|mouse_event|SetCursorPos|SendInput/)
+})
+
+test('a window is raised only when Chrome is already the app in front', () => {
   const script = windowsScript('m')
-  assert.doesNotMatch(script, /SetForegroundWindow|keybd_event|mouse_event|SetCursorPos/)
+  const raise = script.slice(script.indexOf('function Raise-IfChromeInFront'))
+  const guard = raise.indexOf('if (-not (Chrome-InFront $w)) { return $false }')
+  assert.ok(guard > 0)
+  assert.ok(guard < raise.indexOf('SetForegroundWindow($h)'))
+})
+
+test('the foreground app is read before any tab is selected', () => {
+  // Selecting a Chrome tab activates its window, so reading the foreground
+  // afterwards always says Chrome and the guard would never hold.
+  const script = windowsScript('m')
+  const read = script.indexOf('$fg = $Win::GetForegroundWindow()')
+  assert.ok(read > 0 && read < script.indexOf('.Select()'))
+  assert.ok(script.indexOf("'background'; exit 0") < script.indexOf('.Select()'))
+})
+
+test('no PowerShell variable collides with another by case', () => {
+  // PowerShell names ignore case: $W and $w were the same variable.
+  const names = new Map()
+  for (const [, v] of windowsScript('m').matchAll(/\$([A-Za-z_][A-Za-z0-9_]*)/g)) {
+    const k = v.toLowerCase()
+    if (!names.has(k)) names.set(k, new Set())
+    names.get(k).add(v)
+  }
+  const clashes = [...names.values()].filter((set) => set.size > 1).map((set) => [...set].join('/'))
+  assert.deepEqual(clashes, [])
 })
 
 test('a collapsed tab group is expanded before selecting', () => {
