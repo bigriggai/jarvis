@@ -1,6 +1,7 @@
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
 import { probeUrl } from './page.mjs'
+import { isLoopbackUrl, localSiteUrl } from './site.mjs'
 
 /**
  * The `display` tool — JARVIS's screen.
@@ -232,6 +233,10 @@ Choosing what to open:
             right when the layout carries meaning — a dashboard, a profile, a
             table, a chart. Both are fetched by the bridge and served locally,
             so sites that block embedding still open.
+            A website you built yourself opens here too: write it to files
+            (in your working folder) and pass the ABSOLUTE PATH of its
+            index.html as \`url\`. It is shown live. Never pass a localhost
+            address or start a server for it; those cannot be opened.
   image   — one picture, full width of the blade.
   gallery — several pictures at once. This is the answer to an image search.
   video   — a direct .mp4/.webm file.
@@ -414,6 +419,16 @@ export function displayServer(emit, emitBlade, { camera = true } = {}) {
           return refuse(`Not opened: kind "${kind}" needs a \`url\`.`)
         }
 
+        // A site JARVIS wrote: served from disk by /site/, not the page proxy.
+        const site = kind === 'article' ? localSiteUrl(url) : null
+        if (kind === 'article' && !site && isLoopbackUrl(url)) {
+          return refuse(
+            'Not opened: a localhost address cannot be shown on a blade. If this is a ' +
+              'site you built, pass the absolute path of its index.html as `url` ' +
+              'instead (no server needed). To show it in their browser, use chrome_navigate.',
+          )
+        }
+
         const blade = {
           id: `b${Date.now().toString(36)}-${(seq++).toString(36)}`,
           title: String(args.title ?? '').trim() || 'DISPLAY',
@@ -421,11 +436,12 @@ export function displayServer(emit, emitBlade, { camera = true } = {}) {
           url: url || undefined,
           images: images.length ? images.slice(0, 8) : undefined,
           html: args.html || undefined,
-          mode: args.mode ?? 'reader',
+          mode: site ? 'live' : (args.mode ?? 'reader'),
+          site: site ?? undefined,
           // A reading column for anything meant to be read, a broad frame for
           // anything meant to be looked at. Getting this wrong is the difference
           // between an article you can follow and one in a letterbox.
-          size: args.size ?? (kind === 'article' ? 'tall' : 'wide'),
+          size: args.size ?? (site ? 'full' : kind === 'article' ? 'tall' : 'wide'),
           hold: args.hold ?? 'turn',
         }
         emitBlade(blade)

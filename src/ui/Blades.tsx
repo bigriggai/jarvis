@@ -164,7 +164,13 @@ const Body = memo(function Body({ blade }: { blade: Blade }) {
     return (
       <iframe
         className="bl-frame"
-        src={pageUrl(blade.url, blade.mode ?? 'reader')}
+        src={
+          // Only ever a path on the bridge: a value not starting /site/ could
+          // splice another host into the URL (localhost:8787@elsewhere).
+          blade.site?.startsWith('/site/')
+            ? `${BRIDGE_HTTP_URL}${blade.site}`
+            : pageUrl(blade.url, blade.mode ?? 'reader')
+        }
         // allow-scripts WITHOUT allow-same-origin. That combination is the
         // point: the page runs in an opaque origin, so the one script the
         // bridge injects can move the document's own scroll position and can
