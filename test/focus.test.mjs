@@ -54,8 +54,27 @@ test('each platform gets its own hook, and Linux has none', () => {
 
 test('the scripts look for the marker they were given', () => {
   const m = makeMarker()
-  assert.ok(windowsScript(m).includes(`'${m}'`))
+  assert.ok(windowsScript(m).includes(`'${m.slice(1, -1)}'`))
   assert.ok(macScript(m).includes(`"${m}"`))
+})
+
+test('the Windows match is a plain substring, not a wildcard', () => {
+  // -like reads "[JARVIS ab12cd]" as a character class and matches almost any
+  // title, which selected the wrong tab on a real machine.
+  const script = windowsScript('[JARVIS ab12cd]')
+  // Brackets dropped: a collapsed group's header cuts the title short.
+  assert.ok(script.includes("$marker = 'JARVIS ab12cd'"))
+  assert.match(script, /\.Contains\(\$marker\)/)
+  assert.doesNotMatch(script, /-like/)
+})
+
+test('the Windows step never raises a window, moves the mouse or presses keys', () => {
+  const script = windowsScript('m')
+  assert.doesNotMatch(script, /SetForegroundWindow|keybd_event|mouse_event|SetCursorPos/)
+})
+
+test('a collapsed tab group is expanded before selecting', () => {
+  assert.match(windowsScript('m'), /ExpandCollapsePattern/)
 })
 
 test('the Windows walk does not descend into web pages', () => {

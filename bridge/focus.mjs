@@ -63,79 +63,91 @@ export function unmarkScript(marker) {
 }
 
 /**
- * Windows: find the tab item whose name carries the marker, raise its window,
- * and select it.
+ * Windows: find the tab item whose name carries the marker and select it.
+ *
+ * Only the tab changes. The window is not raised or given focus: Braden asked
+ * for the switch to happen inside Chrome, and pulling a window to the front
+ * would steal focus from whatever they are doing (a game, say).
  *
  * The walk skips Document elements, which are the web pages themselves. Asking
  * for every descendant of a Chrome window would switch on accessibility for
  * every page in it, which is slow for the search and costs the browser for as
  * long as it stays on. The tab strip is shallow; the pages are not.
  *
- * Selection goes through SelectionItemPattern, which Chrome's tabs implement.
- * If that is missing or does not take, the tab is clicked instead and the mouse
- * is put back where it was.
+ * The extension keeps its tabs in a tab group, and when that group is collapsed
+ * the tab is not in the strip at all: only the group's header carries its
+ * title, cut short. Expanding it is tried, but Chrome refuses that from
+ * outside (E_FAIL), so in practice the user has to expand the group once; the
+ * bridge says so in its log.
+ *
+ * Selection goes through SelectionItemPattern, which Chrome's tabs implement
+ * and which needs no focus, mouse or keyboard.
  */
 export function windowsScript(marker) {
   return `$ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-Add-Type -Namespace JarvisFocus -Name Win -MemberDefinition @'
-[DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h);
-[DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
-[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int n);
-[DllImport("user32.dll")] public static extern bool IsIconic(System.IntPtr h);
-[DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, System.UIntPtr e);
-[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
-[DllImport("user32.dll")] public static extern bool GetCursorPos(out System.Drawing.Point p);
-[DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, System.UIntPtr e);
-'@ -ReferencedAssemblies System.Drawing
 $A = [System.Windows.Automation.AutomationElement]
 $T = [System.Windows.Automation.ControlType]
-$marker = '${marker}'
+# The marker without its brackets: a collapsed group's header shows a cut-off
+# title, which loses the closing bracket.
+$marker = '${marker.replace(/[[\]]/g, '')}'
 $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
-function Find-Tab($el, $depth) {
-  if ($depth -gt 14) { return $null }
+# Every element in the window whose name carries the marker. A plain substring
+# test: a wildcard match would read the marker's brackets as a character class and match
+# nearly every tab.
+function Find-Marked($el, $depth, $hits) {
+  if ($depth -gt 14) { return }
   $c = $walker.GetFirstChild($el)
   while ($c -ne $null) {
-    $ct = $c.Current.ControlType
-    if ($ct -eq $T::TabItem -and $c.Current.Name -like "*$marker*") { return $c }
-    if ($ct -ne $T::Document) {
-      $hit = Find-Tab $c ($depth + 1)
-      if ($hit -ne $null) { return $hit }
-    }
+    $name = $c.Current.Name
+    if ($name -ne $null -and $name.Contains($marker)) { [void]$hits.Add($c) }
+    if ($c.Current.ControlType -ne $T::Document) { Find-Marked $c ($depth + 1) $hits }
     $c = $walker.GetNextSibling($c)
   }
+}
+function Find-Tab($w) {
+  $hits = New-Object System.Collections.ArrayList
+  Find-Marked $w 0 $hits
+  $EC = [System.Windows.Automation.ExpandCollapsePattern]::Pattern
+  $header = $null
+  foreach ($h in $hits) {
+    # A group header can expand and collapse; a tab cannot.
+    $isHeader = $h.GetSupportedPatterns() -contains $EC
+    if ($isHeader) { if ($header -eq $null) { $header = $h } ; continue }
+    if ($h.Current.ControlType -eq $T::TabItem -and -not $h.Current.IsOffscreen) { return @{ tab = $h } }
+  }
+  if ($header -ne $null) { return @{ header = $header } }
+  if ($hits.Count -gt 0) { return @{ header = $hits[0] } }
   return $null
+}
+# The extension keeps its tabs in a tab group, which may be collapsed. Then the
+# tab is not in the strip at all and only the group's header carries its
+# title, so the group is opened first.
+function Expand-Group($header) {
+  $p = $null
+  if ($header.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$p)) {
+    try { $p.Expand(); return $true } catch {}
+  }
+  if ($header.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$p)) {
+    try { $p.Invoke(); return $true } catch {}
+  }
+  return $false
 }
 $cls = New-Object System.Windows.Automation.PropertyCondition($A::ClassNameProperty, 'Chrome_WidgetWin_1')
 $wins = $A::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, $cls)
 foreach ($w in $wins) {
-  $tab = Find-Tab $w 0
-  if ($tab -eq $null) { continue }
-  $h = [System.IntPtr]$w.Current.NativeWindowHandle
-  if ([JarvisFocus.Win]::IsIconic($h)) { [void][JarvisFocus.Win]::ShowWindow($h, 9) }
-  if ([JarvisFocus.Win]::GetForegroundWindow() -ne $h) {
-    # Windows only lets the foreground app hand focus away. A tapped Alt key
-    # counts as user input, which lifts that lock for the next call.
-    [JarvisFocus.Win]::keybd_event(0x12, 0, 0, [System.UIntPtr]::Zero)
-    [JarvisFocus.Win]::keybd_event(0x12, 0, 2, [System.UIntPtr]::Zero)
-    [void][JarvisFocus.Win]::SetForegroundWindow($h)
+  $found = Find-Tab $w
+  if ($found -eq $null) { continue }
+  if ($found.header -ne $null) {
+    if (-not (Expand-Group $found.header)) { 'collapsed'; exit 0 }
+    Start-Sleep -Milliseconds 300
+    $found = Find-Tab $w
+    if ($found -eq $null -or $found.tab -eq $null) { 'collapsed'; exit 0 }
   }
   $p = $null
   $selected = $false
-  if ($tab.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$p)) {
+  if ($found.tab.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$p)) {
     try { $p.Select(); Start-Sleep -Milliseconds 150; $selected = $p.Current.IsSelected } catch {}
-  }
-  if (-not $selected) {
-    $r = $tab.Current.BoundingRectangle
-    if (-not $r.IsEmpty) {
-      $old = New-Object System.Drawing.Point
-      [void][JarvisFocus.Win]::GetCursorPos([ref]$old)
-      [void][JarvisFocus.Win]::SetCursorPos([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2))
-      [JarvisFocus.Win]::mouse_event(2, 0, 0, 0, [System.UIntPtr]::Zero)
-      [JarvisFocus.Win]::mouse_event(4, 0, 0, 0, [System.UIntPtr]::Zero)
-      [void][JarvisFocus.Win]::SetCursorPos($old.X, $old.Y)
-      $selected = $true
-    }
   }
   if ($selected) { 'focused' } else { 'found' }
   exit 0
@@ -143,7 +155,7 @@ foreach ($w in $wins) {
 'missing'`
 }
 
-/** macOS: Chrome's own scripting dictionary does all of it directly. */
+/** macOS: Chrome's own scripting dictionary switches the tab directly. */
 export function macScript(marker) {
   return `set marker to "${marker}"
 repeat with appName in {"Google Chrome", "Microsoft Edge", "Chromium"}
@@ -155,8 +167,6 @@ repeat with appName in {"Google Chrome", "Microsoft Edge", "Chromium"}
           set i to i + 1
           if title of t contains marker then
             set active tab index of w to i
-            set index of w to 1
-            activate
             return "focused"
           end if
         end repeat
@@ -183,6 +193,9 @@ export function osCommand(marker, platform = process.platform) {
   if (platform === 'darwin') return { cmd: 'osascript', args: ['-e', macScript(marker)] }
   return null
 }
+
+/** Said once per run, so a collapsed group doesn't fill the log. */
+let warnedCollapsed = false
 
 /** Run the OS step. Resolves to what it printed, or '' on any failure. */
 function runOs(command) {
@@ -230,6 +243,13 @@ export async function focusTab(call, tab) {
     })
     if (!marked || marked.error) return false
     const said = await runOs(osCommand(marker))
+    if (said.includes('collapsed') && !warnedCollapsed) {
+      warnedCollapsed = true
+      console.log(
+        "[jarvis] can't show JARVIS's tab: its Claude tab group is collapsed in Chrome. " +
+          'Click the group name in the tab strip once to expand it.',
+      )
+    }
     return said.includes('focused')
   } catch {
     return false
