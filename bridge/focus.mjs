@@ -65,9 +65,11 @@ export function unmarkScript(marker) {
 /**
  * Windows: find the tab item whose name carries the marker and select it.
  *
- * Only the tab changes. The window is not raised or given focus: Braden asked
- * for the switch to happen inside Chrome, and pulling a window to the front
- * would steal focus from whatever they are doing (a game, say).
+ * The extension works in a window of its own, so selecting the tab is not
+ * enough when the user is looking at another Chrome window (the JARVIS page).
+ * That window is raised too, but only when Chrome is already the app in front:
+ * over anything else, a game say, nothing is raised and no focus is taken. No
+ * keys are pressed and the mouse is never touched.
  *
  * The walk skips Document elements, which are the web pages themselves. Asking
  * for every descendant of a Chrome window would switch on accessibility for
@@ -86,6 +88,40 @@ export function unmarkScript(marker) {
 export function windowsScript(marker) {
   return `$ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type -Namespace JarvisFocus -Name Win -MemberDefinition @'
+[DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint pid);
+[DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+[DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool attach);
+[DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h);
+[DllImport("user32.dll")] public static extern bool BringWindowToTop(System.IntPtr h);
+[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int n);
+[DllImport("user32.dll")] public static extern bool IsIconic(System.IntPtr h);
+'@
+$W = [JarvisFocus.Win]
+# Raise Chrome's window, but only if Chrome is already the app in front: the
+# user is looking at Chrome (the JARVIS page, usually) and JARVIS is working in
+# another of its windows. Over any other app (a game) nothing is raised.
+# Joining the foreground thread's input lets the raise through without a
+# keypress or click.
+function Raise-IfChromeInFront($w) {
+  $fg = $W::GetForegroundWindow()
+  $fgPid = [uint32]0
+  $fgThread = $W::GetWindowThreadProcessId($fg, [ref]$fgPid)
+  if ($fgPid -ne [uint32]$w.Current.ProcessId) { return $false }
+  $h = [System.IntPtr]$w.Current.NativeWindowHandle
+  if ($h -eq $fg) { return $true }
+  if ($W::IsIconic($h)) { [void]$W::ShowWindow($h, 9) }
+  $me = $W::GetCurrentThreadId()
+  [void]$W::AttachThreadInput($me, $fgThread, $true)
+  try {
+    [void]$W::BringWindowToTop($h)
+    [void]$W::SetForegroundWindow($h)
+  } finally {
+    [void]$W::AttachThreadInput($me, $fgThread, $false)
+  }
+  return $true
+}
 $A = [System.Windows.Automation.AutomationElement]
 $T = [System.Windows.Automation.ControlType]
 # The marker without its brackets: a collapsed group's header shows a cut-off
@@ -139,17 +175,19 @@ foreach ($w in $wins) {
   $found = Find-Tab $w
   if ($found -eq $null) { continue }
   if ($found.header -ne $null) {
-    if (-not (Expand-Group $found.header)) { 'collapsed'; exit 0 }
+    if (-not (Expand-Group $found.header)) { [void](Raise-IfChromeInFront $w); 'collapsed'; exit 0 }
     Start-Sleep -Milliseconds 300
     $found = Find-Tab $w
-    if ($found -eq $null -or $found.tab -eq $null) { 'collapsed'; exit 0 }
+    if ($found -eq $null -or $found.tab -eq $null) { [void](Raise-IfChromeInFront $w); 'collapsed'; exit 0 }
   }
   $p = $null
   $selected = $false
   if ($found.tab.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$p)) {
     try { $p.Select(); Start-Sleep -Milliseconds 150; $selected = $p.Current.IsSelected } catch {}
   }
+  $raised = Raise-IfChromeInFront $w
   if ($selected) { 'focused' } else { 'found' }
+  if ($raised) { 'raised' }
   exit 0
 }
 'missing'`

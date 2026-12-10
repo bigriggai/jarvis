@@ -68,9 +68,16 @@ test('the Windows match is a plain substring, not a wildcard', () => {
   assert.doesNotMatch(script, /-like/)
 })
 
-test('the Windows step never raises a window, moves the mouse or presses keys', () => {
+test('the Windows step never moves the mouse or presses keys', () => {
+  assert.doesNotMatch(windowsScript('m'), /keybd_event|mouse_event|SetCursorPos|SendInput/)
+})
+
+test('a window is raised only when Chrome is already the app in front', () => {
   const script = windowsScript('m')
-  assert.doesNotMatch(script, /SetForegroundWindow|keybd_event|mouse_event|SetCursorPos/)
+  const raise = script.slice(script.indexOf('function Raise-IfChromeInFront'))
+  const guard = raise.indexOf('if ($fgPid -ne [uint32]$w.Current.ProcessId) { return $false }')
+  assert.ok(guard > 0)
+  assert.ok(guard < raise.indexOf('SetForegroundWindow($h)'))
 })
 
 test('a collapsed tab group is expanded before selecting', () => {
