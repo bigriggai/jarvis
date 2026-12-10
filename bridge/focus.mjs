@@ -76,7 +76,9 @@ export function unmarkScript(marker) {
  *
  * The extension keeps its tabs in a tab group, and when that group is collapsed
  * the tab is not in the strip at all: only the group's header carries its
- * title. The group is expanded first in that case.
+ * title, cut short. Expanding it is tried, but Chrome refuses that from
+ * outside (E_FAIL), so in practice the user has to expand the group once; the
+ * bridge says so in its log.
  *
  * Selection goes through SelectionItemPattern, which Chrome's tabs implement
  * and which needs no focus, mouse or keyboard.
@@ -86,7 +88,9 @@ export function windowsScript(marker) {
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $A = [System.Windows.Automation.AutomationElement]
 $T = [System.Windows.Automation.ControlType]
-$marker = '${marker}'
+# The marker without its brackets: a collapsed group's header shows a cut-off
+# title, which loses the closing bracket.
+$marker = '${marker.replace(/[[\]]/g, '')}'
 $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
 # Every element in the window whose name carries the marker. A plain substring
 # test: a wildcard match would read the marker's brackets as a character class and match
@@ -190,6 +194,9 @@ export function osCommand(marker, platform = process.platform) {
   return null
 }
 
+/** Said once per run, so a collapsed group doesn't fill the log. */
+let warnedCollapsed = false
+
 /** Run the OS step. Resolves to what it printed, or '' on any failure. */
 function runOs(command) {
   return new Promise((resolve) => {
@@ -236,6 +243,13 @@ export async function focusTab(call, tab) {
     })
     if (!marked || marked.error) return false
     const said = await runOs(osCommand(marker))
+    if (said.includes('collapsed') && !warnedCollapsed) {
+      warnedCollapsed = true
+      console.log(
+        "[jarvis] can't show JARVIS's tab: its Claude tab group is collapsed in Chrome. " +
+          'Click the group name in the tab strip once to expand it.',
+      )
+    }
     return said.includes('focused')
   } catch {
     return false
