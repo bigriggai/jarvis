@@ -7,6 +7,7 @@ import { readdir, stat } from 'node:fs/promises'
 import { userInfo } from 'node:os'
 import { join } from 'node:path'
 import { Duplex } from 'node:stream'
+import { focusTab } from './focus.mjs'
 
 /**
  * JARVIS's hands on your actual browser.
@@ -506,6 +507,35 @@ function clean(content) {
  */
 let activeTab = null
 
+/**
+ * The tab last brought to the front, so the user is watching what JARVIS is
+ * doing rather than whatever tab happened to be showing. Switching is only done
+ * when the tab being worked in changes, or a new page is opened in it: doing it
+ * on every read would fight the user if they deliberately looked elsewhere.
+ */
+let shownTab = null
+
+/** Show `tab`, and remember it was shown even if the OS could not. */
+async function show(tab) {
+  if (tab === null || tab === undefined) return
+  shownTab = tab
+  await focusTab(link.call.bind(link), tab)
+}
+
+/** Pull the new tab's id out of a tabs_create_mcp reply, if it names one. */
+export function readCreatedTab(reply) {
+  const blocks = reply?.result?.content ?? reply?.content
+  if (!Array.isArray(blocks)) return null
+  // The reply may also list the tabs that were already there. A new tab is
+  // added at the end, so the last id mentioned is the one just opened.
+  let last = null
+  for (const block of blocks) {
+    if (typeof block?.text !== 'string') continue
+    for (const m of block.text.matchAll(/tab\s*id[":\s]+(\d{3,})/gi)) last = Number(m[1])
+  }
+  return last
+}
+
 /** Pull a usable tabId out of a tabs_context reply. */
 function readTab(reply) {
   const blocks = reply?.result?.content
@@ -595,13 +625,16 @@ async function resolveTab(given) {
  * a page — listing tabs, opening one — which are also the ones that would
  * deadlock if resolving a tab called them.
  */
-function forward(name, { needsTab = true } = {}) {
+function forward(name, { needsTab = true, follow = true } = {}) {
   return async (args) => {
     try {
       let sent = args ?? {}
       if (needsTab) {
         const tab = await resolveTab(sent.tabId)
         sent = tab === null ? sent : { ...sent, tabId: tab }
+        // Working in a different tab from the one on screen: show it first, so
+        // the user sees the action land rather than hearing about it.
+        if (follow && tab !== null && tab !== shownTab) await show(tab)
       }
       let reply = await link.call(name, sent)
       // The tab we remembered has gone — the user closed it, or Chrome was
@@ -673,8 +706,8 @@ Use it when the answer lives behind a login, when a page has to be *seen*, or
 when the user says to open something. For a public page you only need to read,
 searching or fetching is faster and does not disturb what is on their screen.
 
-Opening a page is visible to the user — a tab appears and loads in front of
-them. Do not open things speculatively.`
+Opening a page is visible to the user — the tab you work in is brought to the
+front so they can watch it load. Do not open things speculatively.`
 
 const READ_PAGE_DESCRIPTION = `Read the structure of the current page as an accessibility tree.
 
@@ -738,18 +771,22 @@ export function chromeServer({ allowWrites }) {
         tabId,
       },
       async (args) => {
-        const out = await forward('navigate')(args)
+        const out = await forward('navigate', { follow: false })(args)
         if (out.isError) return out
+        const tab = await resolveTab(args.tabId)
         // Do not hand back until the page is really there. Everything the model
         // does next — reading it, screenshotting it, answering about it — is
         // wrong if it runs against the document this one replaced.
         const url = String(args.url ?? '')
         if (/^https?:\/\//i.test(url)) {
-          await settle(await resolveTab(args.tabId), url)
+          await settle(tab, url)
         } else {
           // back / forward: no target to compare against, so just let it breathe.
           await new Promise((r) => setTimeout(r, 700))
         }
+        // A new page is the moment the user wants to see: bring it forward even
+        // if it is the tab already shown, since they may have looked away.
+        await show(tab)
         return out
       },
     ),
@@ -914,7 +951,8 @@ export function chromeServer({ allowWrites }) {
         async (args) => {
           const out = await forward('tabs_create_mcp', { needsTab: false })(args)
           // Whatever was just opened is what the next action should land in.
-          activeTab = null
+          // The reply names it; if it ever stops doing so, fall back to asking.
+          activeTab = out.isError ? activeTab : readCreatedTab(out)
           return out
         },
       ),
@@ -930,6 +968,7 @@ export function chromeServer({ allowWrites }) {
         async (args) => {
           const out = await forward('tabs_close_mcp', { needsTab: false })(args)
           if (Number(args.tabId) === activeTab) activeTab = null
+          if (Number(args.tabId) === shownTab) shownTab = null
           return out
         },
       ),
