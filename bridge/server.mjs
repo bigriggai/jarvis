@@ -36,6 +36,7 @@ import {
   fileRoots,
   outwardAction,
   APPROVAL,
+  isWeeklyUpdate,
 } from './policy.mjs'
 
 // The project's .env (ELEVENLABS_API_KEY from `elevenlabs onboard`). Shell variables win.
@@ -339,6 +340,10 @@ const enforcePolicy = async (input) => {
   if (!reason) {
     const action = outwardAction(input.tool_name, input.tool_input)
     if (!action) return {}
+    if (isWeeklyUpdate(input.tool_name, input.tool_input, process.env.JARVIS_WEEKLY_UPDATE_TO)) {
+      console.log(`[jarvis] tool ${input.tool_name} (${action}) -> allow (weekly update to self)`)
+      return {}
+    }
     if (approval && approval.action === action && Date.now() < approval.until) {
       approval = null // one yes, one action
       console.log(`[jarvis] tool ${input.tool_name} (${action}) -> allow (authorized)`)

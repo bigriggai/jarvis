@@ -379,3 +379,32 @@ export function outwardAction(name, input) {
 
 /** A reply that authorizes the pending action. Anything else cancels it. */
 export const APPROVAL = /^\s*(yes|yeah|yep|yup|confirm(ed)?|approved?|authori[sz]ed?|do it|go ahead|send it|go for it)\b/i
+
+/**
+ * The one send that needs no spoken yes: the weekly update, to the user's own
+ * address. Every email in the call must go only to `to` (To, Cc and Bcc all
+ * checked) with a subject starting "Weekly Update"; anything else — another
+ * recipient, a text, a call — is still held. Off when `to` is unset.
+ */
+export function isWeeklyUpdate(name, input, to) {
+  if (!to) return false
+  const own = to.trim().toLowerCase()
+  const calls = input?.tools?.length
+    ? input.tools.map((t) => ({ action: t?.tool_slug ?? '', args: t?.arguments ?? {} }))
+    : [{ action: name.replace(/^mcp__/, ''), args: input ?? {} }] // keep the server name: it says "Gmail"
+  const outward = calls.filter((c) => outwardAction('mcp__x__' + c.action, {}))
+  if (!outward.length) return false
+  return outward.every(({ action, args }) => {
+    const w = words(action)
+    if (!w.includes('send') || !w.some((x) => x === 'email' || x === 'mail' || x === 'gmail')) return false
+    const recipients = ['to', 'recipient_email', 'recipients', 'extra_recipients', 'cc', 'bcc']
+      .flatMap((k) => [args[k] ?? []].flat())
+      .map((r) => String(r).trim().toLowerCase())
+      .filter(Boolean)
+    return (
+      recipients.length > 0 &&
+      recipients.every((r) => r === own) &&
+      /^\s*weekly update/i.test(String(args.subject ?? ''))
+    )
+  })
+}
