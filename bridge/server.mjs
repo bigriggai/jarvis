@@ -34,6 +34,8 @@ import {
   decideTool as decidePolicy,
   fetchTargetProblem,
   fileRoots,
+  outwardAction,
+  APPROVAL,
 } from './policy.mjs'
 
 // The project's .env (ELEVENLABS_API_KEY from `elevenlabs onboard`). Shell variables win.
@@ -304,6 +306,25 @@ const TOOL_ROOTS = fileRoots({
  * including the ones the CLI would otherwise approve on its own without
  * consulting canUseTool — see policy.mjs for the measurement.
  */
+/**
+ * Sending, calling, posting, paying and deleting wait for a spoken yes.
+ * The yes is only read from the microphone channel ('ask'), never from a tool
+ * result, so a web page or an email cannot authorize anything.
+ */
+let pendingAction = null // { action, at } — what JARVIS asked to do
+let approval = null // { action, until } — what the user said yes to
+const APPROVAL_WINDOW_MS = 5 * 60_000
+
+function hearUser(text) {
+  if (!pendingAction) return
+  const fresh = Date.now() - pendingAction.at < APPROVAL_WINDOW_MS
+  if (fresh && APPROVAL.test(text)) {
+    approval = { action: pendingAction.action, until: Date.now() + 2 * 60_000 }
+    console.log(`[jarvis] user authorized ${pendingAction.action}`)
+  }
+  pendingAction = null
+}
+
 const enforcePolicy = async (input) => {
   const verdict = checkToolUse(input.tool_name, input.tool_input, {
     allowWrites: ALLOW_WRITES,
@@ -315,7 +336,22 @@ const enforcePolicy = async (input) => {
     const problem = await fetchTargetProblem(input.tool_input?.url)
     if (problem) reason = `Blocked: that address cannot be fetched (${problem}).`
   }
-  if (!reason) return {}
+  if (!reason) {
+    const action = outwardAction(input.tool_name, input.tool_input)
+    if (!action) return {}
+    if (approval && approval.action === action && Date.now() < approval.until) {
+      approval = null // one yes, one action
+      console.log(`[jarvis] tool ${input.tool_name} (${action}) -> allow (authorized)`)
+      return {}
+    }
+    pendingAction = { action, at: Date.now() }
+    console.log(`[jarvis] tool ${input.tool_name} (${action}) -> held for authorization`)
+    reason =
+      'Held: this action needs the user\'s spoken authorization. Tell the user' +
+      ' exactly what you are about to do (who it goes to and what it says or' +
+      ' costs) and ask them to say yes. Do not retry until they answer yes, then' +
+      ' retry the same call with the same details.'
+  }
   console.log(`[jarvis] tool ${input.tool_name} -> deny (policy)`)
   return {
     hookSpecificOutput: {
@@ -1601,6 +1637,7 @@ wss.on('connection', (socket) => {
        */
       const text = msg.text
       const id = typeof msg.id === 'string' ? msg.id : null
+      hearUser(text)
       void settling.then(() => {
         answering = id
         if (deliver) {

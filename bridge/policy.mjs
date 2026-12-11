@@ -344,3 +344,38 @@ export async function fetchTargetProblem(url, resolve = lookup) {
   const bad = answers.find((a) => blockedAddress(a.address))
   return bad ? `${host} resolves to the private address ${bad.address}` : null
 }
+
+// ---------------------------------------------------------------------------
+// Actions that need the user's spoken "yes" first
+// ---------------------------------------------------------------------------
+
+/** Whole name segments, so `get_message` and `get_page_text` stay reads. */
+const OUTWARD_WORDS = new Set([
+  'send', 'reply', 'forward', 'post', 'publish', 'broadcast', 'tweet', 'retweet', 'dm',
+  'call', 'outbound', 'sms', 'mms', 'whatsapp', 'invite', 'share', 'comment',
+  'pay', 'payment', 'transfer', 'purchase', 'buy', 'charge', 'refund', 'order',
+  'delete', 'trash', 'remove',
+])
+
+const words = (s) =>
+  String(s)
+    .replace(/([a-z])([A-Z])/g, '$1_$2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+
+/**
+ * The name of the outward action a call would take, or null.
+ *
+ * Composio runs app actions through one generic tool, so the real action
+ * (GMAIL_SEND_EMAIL, TWILIO_SEND_SMS …) is read from its `tool_slug` inputs.
+ */
+export function outwardAction(name, input) {
+  const candidates = name.startsWith('mcp__') ? [name.split('__').slice(2).join('__')] : []
+  for (const t of input?.tools ?? []) if (t?.tool_slug) candidates.push(t.tool_slug)
+  if (input?.tool_slug) candidates.push(input.tool_slug)
+  const hits = candidates.filter((c) => words(c).some((w) => OUTWARD_WORDS.has(w)))
+  return hits.length ? hits.join(', ') : null
+}
+
+/** A reply that authorizes the pending action. Anything else cancels it. */
+export const APPROVAL = /^\s*(yes|yeah|yep|yup|confirm(ed)?|approved?|authori[sz]ed?|do it|go ahead|send it|go for it)\b/i
