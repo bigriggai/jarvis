@@ -36,6 +36,9 @@ import {
   fileRoots,
 } from './policy.mjs'
 
+// The project's .env (ELEVENLABS_API_KEY from `elevenlabs onboard`). Shell variables win.
+try { process.loadEnvFile(new URL('../.env', import.meta.url)) } catch { /* no .env */ }
+
 const PORT = Number(process.env.JARVIS_BRIDGE_PORT ?? 8787)
 
 /**
