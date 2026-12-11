@@ -152,7 +152,7 @@ const SELF_GUARD_MS = 350
  * more clause. Making it generous here is what would make every ordinary
  * question feel slow.
  */
-const SETTLE_MS = 250
+const SETTLE_MS = 2000 // a finished sentence still waits for a real pause, so you can keep going
 /** ...and this long when the sentence is plainly unfinished. */
 const CONTINUE_MS = 1600
 /**
@@ -160,7 +160,7 @@ const CONTINUE_MS = 1600
  * without it, someone who ends every clause on "and" could hold a turn open
  * for ever, and the assistant would look like it had stopped listening.
  */
-const MAX_HOLD_MS = 6000
+const MAX_HOLD_MS = 25000 // only a safety net for a transcript that never arrives; longer than one 20s segment
 
 /**
  * How long to keep waiting, given what has been said so far.
@@ -169,8 +169,10 @@ const MAX_HOLD_MS = 6000
 function holdFor(text: string): number {
   const words = text.trim().split(/\s+/).filter(Boolean)
   if (!words.length) return CONTINUE_MS
-  // An explicit terminator is the speaker telling us they are done.
-  if (/[.!?]$/.test(text)) return 0
+  // A full stop no longer ends the turn by itself: you may have more to say.
+  // "stop", "cancel" on their own still act at once; a long request that merely contains one waits.
+  if (words.length <= 3 && OVERRIDE.test(text)) return 0
+  if (/[.!?]$/.test(text)) return SETTLE_MS
   if (TRAILS.test(text.trim())) return CONTINUE_MS
   if (CONTINUES.test(words[words.length - 1])) return CONTINUE_MS
   // One or two words is usually the start of something, not the whole of it —
@@ -228,10 +230,8 @@ function makeAssembler(h: {
         return
       }
 
-      const wait = Math.min(
-        holdFor(held),
-        Math.max(0, MAX_HOLD_MS - (Date.now() - firstAt)),
-      )
+      // No overall ceiling: talk as long as you like, the turn ends on a pause.
+      const wait = holdFor(held)
       diag.waitedMs = wait
       if (wait === 0) {
         fire()
