@@ -3,6 +3,7 @@ import { Scene } from './scene/Scene'
 import { Hud } from './ui/Hud'
 import { Boot } from './ui/Boot'
 import { Ignition } from './ui/Ignition'
+import { TalkButton } from './ui/TalkButton'
 import { Diagnostics } from './ui/Diagnostics'
 import { useStore } from './store'
 import { startVoice, type Voice, type VoiceMode } from './lib/voice'
@@ -85,6 +86,7 @@ export default function App() {
   const booting = useRef(false)
   const idleTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const voicePoll = useRef<ReturnType<typeof setInterval> | null>(null)
+  const talkRef = useRef<(() => void) | null>(null)
 
   // -- helpers --------------------------------------------------------------
 
@@ -665,7 +667,12 @@ export default function App() {
       // a missed wake word doesn't cost a take.
       if (e.code !== 'Space' || e.repeat) return
       e.preventDefault()
+      talk()
+    }
 
+    // Space and the on-screen TALK button (phones have no space bar) do the
+    // same thing: start a turn without the wake word, or cut in on an answer.
+    const talk = () => {
       const phase = store.getState().phase
       if (phase === 'offline') {
         void powerOn()
@@ -682,6 +689,7 @@ export default function App() {
         onWake('')
       }
     }
+    talkRef.current = talk
     window.addEventListener('keydown', onKey)
 
     return () => {
@@ -704,6 +712,7 @@ export default function App() {
       <Boot />
       <Diagnostics />
       <Ignition onStart={() => void powerOn()} />
+      <TalkButton onTalk={() => talkRef.current?.()} />
     </>
   )
 }

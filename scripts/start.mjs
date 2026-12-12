@@ -8,9 +8,12 @@
  *
  * Pass --writes to allow JARVIS to take real actions (drive the phone, the
  * browser, send things): `npm start -- --writes`.
+ *
+ * Pass --phone to also open JARVIS to your own phone through Tailscale:
+ * `npm start -- --writes --phone`. See "Use it from your phone" in the README.
  */
 
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import process from 'node:process'
 import { cpSync, existsSync, mkdirSync } from 'node:fs'
 
@@ -45,6 +48,79 @@ function vendorWasm() {
 }
 
 const writes = process.argv.includes('--writes')
+const phone = process.argv.includes('--phone')
+
+/**
+ * Find the Tailscale command line. The Windows installer does not always put
+ * it on PATH, so its default install folder is tried as well.
+ */
+function findTailscale() {
+  const candidates = ['tailscale']
+  if (process.platform === 'win32') {
+    candidates.push(`${process.env.ProgramFiles || 'C:\\Program Files'}\\Tailscale\\tailscale.exe`)
+  } else if (process.platform === 'darwin') {
+    candidates.push('/Applications/Tailscale.app/Contents/MacOS/Tailscale')
+  }
+  for (const c of candidates) {
+    const r = spawnSync(c, ['version'], { encoding: 'utf8' })
+    if (r.status === 0) return c
+  }
+  return null
+}
+
+/**
+ * Share the face with your own devices over Tailscale, privately.
+ *
+ * `tailscale serve` (not `funnel`) gives this PC an https address that only
+ * devices signed in to your own Tailscale account can open; nothing is put on
+ * the public internet. Https matters because a phone's browser only allows the
+ * microphone on a secure page. The bridge and the face still listen on
+ * loopback only; Tailscale is what carries the phone's traffic to them.
+ *
+ * Returns the phone address, or null (with the reason printed) if it could not
+ * be set up, in which case JARVIS still starts normally on this PC.
+ */
+function setUpPhone() {
+  const ts = findTailscale()
+  if (!ts) {
+    console.log(
+      '  --phone: Tailscale is not installed. Get it from https://tailscale.com/download,\n' +
+        '  sign in, then run this again. Starting for this PC only.\n',
+    )
+    return null
+  }
+  const status = spawnSync(ts, ['status', '--json'], { encoding: 'utf8' })
+  let name = ''
+  try {
+    name = String(JSON.parse(status.stdout).Self?.DNSName ?? '').replace(/\.$/, '').toLowerCase()
+  } catch {
+    /* reported below */
+  }
+  if (status.status !== 0 || !name) {
+    console.log(
+      '  --phone: Tailscale is installed but not signed in. Open Tailscale, sign in,\n' +
+        '  then run this again. Starting for this PC only.\n',
+    )
+    return null
+  }
+  console.log(`  --phone: sharing JARVIS with your Tailscale devices as https://${name}`)
+  // Persistent (--bg) and idempotent: running it again just re-applies it.
+  // stdio inherited so that, the first time, Tailscale's "enable HTTPS" link
+  // shows up right here for you to open.
+  const serve = spawnSync(ts, ['serve', '--bg', '--yes', '--https=443', 'http://127.0.0.1:5173'], {
+    stdio: 'inherit',
+    timeout: 120_000,
+  })
+  if (serve.status !== 0) {
+    console.log(
+      '  --phone: Tailscale could not share it (see the message above). If it\n' +
+        '  gave you a link to enable HTTPS, open it, then run this again.\n' +
+        '  Starting for this PC only.\n',
+    )
+    return null
+  }
+  return name
+}
 
 // A dim label per process, so the interleaved logs stay readable.
 const paint = (tag, colour) => (line) =>
@@ -106,10 +182,36 @@ process.on('SIGTERM', () => shutdown(0))
  */
 const port = process.env.PORT
 const bridgeEnv = writes ? { JARVIS_ALLOW_WRITES: '1' } : {}
+const faceEnv = {}
+const faceArgs = ['node_modules/vite/bin/vite.js']
+/** Comma lists from the environment plus our own additions, without blanks. */
+const join = (existing, ...more) =>
+  [...(existing ?? '').split(','), ...more].map((s) => s.trim()).filter(Boolean).join(',')
+const origins = []
 if (port) {
-  bridgeEnv.JARVIS_ALLOWED_ORIGINS = `http://localhost:${port},http://127.0.0.1:${port}`
+  origins.push(`http://localhost:${port}`, `http://127.0.0.1:${port}`)
   console.log(`  serving the face on port ${port}; the bridge will accept it.\n`)
 }
+
+let phoneName = null
+if (phone) {
+  if (port && port !== '5173') {
+    console.log('  --phone only works on the default port 5173; starting for this PC only.\n')
+  } else {
+    phoneName = setUpPhone()
+  }
+}
+if (phoneName) {
+  origins.push(`https://${phoneName}`)
+  const hosts = join(process.env.JARVIS_ALLOWED_HOSTS, phoneName)
+  bridgeEnv.JARVIS_ALLOWED_HOSTS = hosts
+  faceEnv.JARVIS_ALLOWED_HOSTS = hosts
+  // Tailscale forwards to 127.0.0.1. Vite's "localhost" can be IPv6-only on
+  // Windows, which Tailscale would then find closed. Pin it, and fail rather
+  // than drift to another port Tailscale is not pointed at.
+  faceArgs.push('--host', '127.0.0.1', '--port', '5173', '--strictPort')
+}
+if (origins.length) bridgeEnv.JARVIS_ALLOWED_ORIGINS = join(process.env.JARVIS_ALLOWED_ORIGINS, ...origins)
 
 vendorWasm()
 
@@ -117,9 +219,15 @@ console.log('\nJ.A.R.V.I.S. starting — the brain and the face.\n')
 run('bridge', 'node', ['bridge/server.mjs'], '36', bridgeEnv)
 // npm is a shell script on most systems; call the vite binary directly so we do
 // not need shell:true (which would break the argument handling above).
-run('face', process.execPath, ['node_modules/vite/bin/vite.js'], '35', {})
+run('face', process.execPath, faceArgs, '35', faceEnv)
 
 console.log(
   '\nWhen it says the dev server is ready, open the URL it prints in Chrome,\n' +
     'click INITIALISE, and say "Hey Jarvis". Ctrl-C stops everything.\n',
 )
+if (phoneName) {
+  console.log(
+    `On your phone (with Tailscale on), open  https://${phoneName}  in Safari,\n` +
+      'tap INITIALISE, allow the microphone, then tap TALK and speak.\n',
+  )
+}

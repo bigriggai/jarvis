@@ -71,7 +71,21 @@ export const BACKEND: 'bridge' | 'direct' = choice(
  * `wss://` maps to `https://` on its own, which is why this is a prefix swap
  * rather than a hardcoded scheme.
  */
-export const BRIDGE_WS_URL = str(import.meta.env.VITE_BRIDGE_URL) ?? 'ws://localhost:8787'
+export const BRIDGE_WS_URL = str(import.meta.env.VITE_BRIDGE_URL) ?? defaultBridgeUrl()
+
+/**
+ * On the PC the bridge is ws://localhost:8787. Opened from another device (a
+ * phone over Tailscale Serve), "localhost" would be the phone itself, and an
+ * https page may not open a ws:// socket anyway. So off-machine the page goes
+ * through the face's own /bridge proxy instead, on the same https origin.
+ */
+function defaultBridgeUrl(): string {
+  const { hostname, host, protocol } = window.location
+  const local =
+    hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]' || hostname === '::1'
+  if (local) return 'ws://localhost:8787'
+  return `${protocol === 'https:' ? 'wss' : 'ws'}://${host}/bridge`
+}
 export const BRIDGE_HTTP_URL = BRIDGE_WS_URL.replace(/^ws/, 'http')
 
 /**

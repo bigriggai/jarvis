@@ -153,6 +153,32 @@ function hostAllowed(host) {
 }
 
 /**
+ * The address the *browser* uses for this bridge, for links the bridge writes
+ * into pages it serves (reader-mode images).
+ *
+ * On the PC that is plain http://localhost. When JARVIS is opened from a phone
+ * through Tailscale Serve, the page reaches the bridge through the face's
+ * /bridge proxy (see vite.config.ts), which marks the request with
+ * x-jarvis-prefix. "localhost" on a phone is the phone, so links there must
+ * use the name the phone asked for. Only a name already in
+ * JARVIS_ALLOWED_HOSTS is echoed back, and the prefix is a fixed value, so a
+ * request cannot steer these links anywhere else.
+ */
+function publicOrigin(req) {
+  if (req.headers['x-jarvis-prefix'] === '/bridge') {
+    const host = req.headers.host
+    let name = ''
+    try {
+      name = new URL(`http://${host}`).hostname.toLowerCase()
+    } catch {
+      /* fall through to loopback */
+    }
+    if (EXTRA_HOSTS.has(name)) return `https://${host}/bridge`
+  }
+  return `http://localhost:${PORT}`
+}
+
+/**
  * Voice is a bad interface for a confirmation dialog: there is no window to
  * click and the model can't pause for one. So the bridge decides.
  *
@@ -924,7 +950,7 @@ const handleRequest = async (req, res) => {
     const target = asked.searchParams.get('url') ?? ''
     const mode = asked.searchParams.get('mode') === 'live' ? 'live' : 'reader'
     try {
-      const page = await renderPage(target, mode, `http://localhost:${PORT}`)
+      const page = await renderPage(target, mode, publicOrigin(req))
       res.writeHead(200, { ...cors, ...page.headers })
       return res.end(page.body)
     } catch (err) {
